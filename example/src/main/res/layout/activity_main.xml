@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:padding="8dp">
+
+            <Button android:id="@+id/btnBasemap" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Basemap" />
+            <Button android:id="@+id/btnPublished" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Published map" />
+            <Button android:id="@+id/btnLayer" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Toggle layer" />
+            <Button android:id="@+id/btn3d" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="3D buildings" />
+            <Button android:id="@+id/btnTerrain" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Terrain" />
+            <Button android:id="@+id/btnGeocode" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Geocode" />
+            <Button android:id="@+id/btnRoute" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Route" />
+            <Button android:id="@+id/btnServices" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Location APIs" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <org.maplibre.android.maps.MapView
+        android:id="@+id/mapView"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+
+    <TextView
+        android:id="@+id/status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:padding="8dp"
+        android:text="TileDrive example" />
+</LinearLayout>
