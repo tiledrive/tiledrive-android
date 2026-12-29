@@ -50,7 +50,7 @@ publishing {
             pom {
                 name.set("TileDrive Android SDK")
                 description.set("Official TileDrive SDK for Android with MapLibre Native")
-                url.set("https://github.com/AcuGIS/tiledrive-android")
+                url.set("https://github.com/tiledrive/tiledrive-android")
                 licenses {
                     license {
                         name.set("MIT License")
@@ -66,9 +66,9 @@ publishing {
                     }
                 }
                 scm {
-                    connection.set("scm:git:https://github.com/AcuGIS/tiledrive-android.git")
-                    developerConnection.set("scm:git:ssh://git@github.com/AcuGIS/tiledrive-android.git")
-                    url.set("https://github.com/AcuGIS/tiledrive-android")
+                    connection.set("scm:git:https://github.com/tiledrive/tiledrive-android.git")
+                    developerConnection.set("scm:git:ssh://git@github.com/tiledrive/tiledrive-android.git")
+                    url.set("https://github.com/tiledrive/tiledrive-android")
                 }
             }
         }
