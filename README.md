@@ -4,15 +4,17 @@ Official Android SDK for TileDrive Cloud and self-hosted TileDrive installations
 
 Map rendering uses [MapLibre Native for Android](https://github.com/maplibre/maplibre-native). This SDK does not include a proprietary renderer.
 
+The SDK is licensed under the MIT License. See [LICENSE](LICENSE).
+
 ## Install
 
-Maven Central coordinates after publication:
+Maven Central publication of `com.tiledrive:tiledrive-android:0.1.0` is pending. After publication:
 
 ```kotlin
 implementation("com.tiledrive:tiledrive-android:0.1.0")
 ```
 
-Until the artifact is published, include this repository as a Gradle composite or Maven local build.
+Until that artifact is published, include this repository as a Gradle composite or Maven local build.
 
 ## Configure
 
