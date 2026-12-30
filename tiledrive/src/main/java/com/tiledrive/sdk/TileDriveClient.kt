@@ -15,8 +15,13 @@ import java.util.concurrent.TimeUnit
  * Client for the TileDrive REST and Location APIs.
  *
  * The default HTTP client sends [TileDriveConfig.apiKey] only to the origin
- * (scheme, host, and port) of [TileDriveConfig.url]. A supplied [httpClient]
- * is used unchanged and is responsible for its own authentication.
+ * (scheme, host, and port) of [TileDriveConfig.url] and renews signed delivery
+ * URLs before they expire.
+ *
+ * A supplied [httpClient] is used unchanged and is responsible for its own
+ * authentication and renewal. The SDK then neither attaches the API token nor
+ * renews signed delivery URLs, so tiles on TileDrive Cloud stop loading when
+ * those URLs expire. Omit [httpClient] to use automatic renewal.
  */
 class TileDriveClient(
     val config: TileDriveConfig,
@@ -24,15 +29,38 @@ class TileDriveClient(
 ) {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val auth: OriginScopedAuth? =
-        if (httpClient == null) OriginScopedAuth(config.origin, config.apiKey) else null
+        if (httpClient == null) OriginScopedAuth(config.origin, config.apiKey, config.basemapOrigin) else null
 
     val http: OkHttpClient = httpClient ?: defaultHttpClient(config, auth!!)
+
+    init {
+        auth?.renewalClient = http
+        Redaction.register(config.apiKey)
+    }
+
+    internal val renewal: DeliveryRenewal? get() = auth?.renewal
+
+    internal fun observeTraffic(observer: (okhttp3.HttpUrl, Int) -> Unit) {
+        auth?.observer = observer
+    }
+
+    /** HTTP client for MapLibre. It reports failed requests and otherwise behaves like [http]. */
+    internal val mapHttp: OkHttpClient by lazy {
+        http.newBuilder().apply { interceptors().add(0, mapTraffic.interceptor) }.build()
+    }
+
+    internal val mapTraffic = MapTraffic()
+
+    internal val hasApiKey: Boolean get() = !config.apiKey.isNullOrBlank()
+
+    /** Reads a JSON document by absolute URL. */
+    internal suspend fun document(url: String): JSONObject = requestJson("GET", url)
 
     /** Removes the API token from a URL before it is given to MapLibre. */
     internal fun withoutToken(url: String): String = auth?.withoutToken(url) ?: url
 
     private fun failure(status: Int, text: String): TileDriveError =
-        errorFor(status, auth?.embedded?.redact(text) ?: text)
+        errorFor(status, Redaction.redact(auth?.embedded?.redact(text) ?: text))
 
     val location = LocationApi(this)
 

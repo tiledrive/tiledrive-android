@@ -3,12 +3,16 @@ package com.tiledrive.sdk
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 
 /** Marks a request that must never carry the API token. */
 internal object SkipAuth
+
+/** Marks a request made to obtain a new delivery token. */
+internal object RenewalRequest
 
 /**
  * Attaches the API token only to requests for the configured TileDrive origin.
@@ -18,12 +22,35 @@ internal object SkipAuth
  * redirect leaves the origin, the scope is revoked for the rest of the chain,
  * even if a later hop returns to the original origin.
  */
-internal class OriginScopedAuth(origin: String, apiKey: String?) {
+internal class OriginScopedAuth(origin: String, apiKey: String?, basemapOrigin: String = "$origin/basemap-svc") {
     private val trusted: HttpUrl? = origin.toHttpUrlOrNull()
     private val token: String? = apiKey?.takeIf { it.isNotBlank() }
     private val header: String? = token?.let { "Bearer $it" }
     val embedded: EmbeddedToken? =
         if (token != null && trusted != null) EmbeddedToken(token, trusted.encodedPath) else null
+
+    /** Client used for renewal. It runs requests on the calling thread, outside the dispatcher. */
+    @Volatile var renewalClient: OkHttpClient? = null
+
+    val renewal = DeliveryRenewal(origin, basemapOrigin, embedded != null, ::fetchIssuer)
+
+    /** Test hook that sees each request as sent, after renewal. */
+    @Volatile var observer: ((HttpUrl, Int) -> Unit)? = null
+
+    init {
+        Redaction.register(token)
+    }
+
+    private fun fetchIssuer(url: HttpUrl, authenticate: Boolean): DeliveryRenewal.Issued {
+        val client = renewalClient ?: return DeliveryRenewal.Issued(0, "", null)
+        val builder = Request.Builder().url(url).header("Accept", "application/json")
+            .tag(RenewalRequest::class.java, RenewalRequest)
+        if (!authenticate) builder.tag(SkipAuth::class.java, SkipAuth)
+        return client.newCall(builder.build()).execute().use { response ->
+            val body = if (response.isSuccessful && isTrusted(response.request.url)) response.body?.string().orEmpty() else ""
+            DeliveryRenewal.Issued(response.code, body, response.headers.getDate("Date")?.let { it.time / 1000 })
+        }
+    }
 
     private class Scope(val forceKey: Boolean) {
         @Volatile var revoked = false
@@ -46,33 +73,79 @@ internal class OriginScopedAuth(origin: String, apiKey: String?) {
 
     val applicationInterceptor = Interceptor { chain ->
         val original = chain.request()
-        val builder = original.newBuilder()
         // MapLibre Native sends validators. TileDrive replies 304 with an empty
         // body, and this client has no HTTP cache, so tiles would not draw.
-        builder.removeHeader("If-None-Match")
-        builder.removeHeader("If-Modified-Since")
-        if (embedded == null || !isEligible(original)) {
-            chain.proceed(builder.build())
+        val request = original.newBuilder().removeHeader("If-None-Match").removeHeader("If-Modified-Since").build()
+        val delivery = if (request.header(AUTHORIZATION) == null && request.tag(RenewalRequest::class.java) == null) {
+            renewal.tokenIn(request.url)
         } else {
-            val url = original.url.toString()
-            val clean = embedded.strip(url)
-            if (clean != url) builder.url(clean)
-            var scope = Scope(forceKey = false)
-            var response = chain.proceed(builder.tag(Scope::class.java, scope).build())
-
-            val tileset = embedded.tileset(original.url.encodedPath)
-            val retryable = original.method == "GET" || original.method == "HEAD"
-            if (tileset != null && retryable && !scope.keyed && !scope.revoked &&
-                (response.code == 401 || response.code == 404) && !hasCredential(original.url)
-            ) {
-                // Community tilesets on TileDrive Cloud accept the token only in the query.
-                response.close()
-                scope = Scope(forceKey = true)
-                response = chain.proceed(builder.tag(Scope::class.java, scope).build())
-                if (response.isSuccessful) embedded.remember(tileset)
-            }
-            if (scope.revoked) response else withoutEmbeddedToken(response, embedded)
+            null
         }
+        if (delivery == null) {
+            proceed(chain, request)
+        } else {
+            proceedSigned(chain, request, delivery)
+        }
+    }
+
+    /**
+     * Sends a signed request with the newest delivery token for the same grant.
+     * The parameter is never removed, so usage stays with the account it names.
+     */
+    private fun proceedSigned(chain: Interceptor.Chain, request: Request, presented: DeliveryToken): Response {
+        fun signed(token: DeliveryToken): Request =
+            if (token.value == presented.value) request
+            else request.newBuilder().url(DeliveryRenewal.withToken(request.url, token)).build()
+
+        val sent = renewal.current(presented, request.url)
+        var response = proceed(chain, signed(sent))
+        val retryable = request.method == "GET" || request.method == "HEAD"
+        if (response.code == 401 && retryable && isTrusted(response.request.url) && !chain.call().isCanceled()) {
+            val fresh = renewal.replacement(sent, request.url)
+            if (fresh != null && fresh.value != sent.value) {
+                response.close()
+                response = proceed(chain, signed(fresh))
+            }
+        }
+        // Callers keep seeing the URL they asked for.
+        return if (response.request.url == request.url || !isTrusted(response.request.url)) response
+        else response.newBuilder().request(response.request.newBuilder().url(request.url).build()).build()
+    }
+
+    private fun proceed(chain: Interceptor.Chain, original: Request): Response {
+        val response = send(chain, original)
+        observer?.invoke(original.url, response.code)
+        return response
+    }
+
+    private fun send(chain: Interceptor.Chain, original: Request): Response {
+        val builder = original.newBuilder()
+        if (embedded == null || !isEligible(original)) {
+            val response = chain.proceed(original)
+            return if (isTrusted(original.url) && isTrusted(response.request.url) && original.header(AUTHORIZATION) == null) {
+                inspect(response, original, null)
+            } else {
+                response
+            }
+        }
+        val url = original.url.toString()
+        val clean = embedded.strip(url)
+        if (clean != url) builder.url(clean)
+        var scope = Scope(forceKey = false)
+        var response = chain.proceed(builder.tag(Scope::class.java, scope).build())
+
+        val tileset = embedded.tileset(original.url.encodedPath)
+        val retryable = original.method == "GET" || original.method == "HEAD"
+        if (tileset != null && retryable && !scope.keyed && !scope.revoked &&
+            (response.code == 401 || response.code == 404) && !hasCredential(original.url)
+        ) {
+            // Community tilesets on TileDrive Cloud accept the token only in the query.
+            response.close()
+            scope = Scope(forceKey = true)
+            response = chain.proceed(builder.tag(Scope::class.java, scope).build())
+            if (response.isSuccessful) embedded.remember(tileset)
+        }
+        return if (scope.revoked) response else inspect(response, original, embedded)
     }
 
     val networkInterceptor = Interceptor { chain ->
@@ -98,15 +171,23 @@ internal class OriginScopedAuth(origin: String, apiKey: String?) {
     private fun hasCredential(url: HttpUrl): Boolean =
         url.queryParameter("key") != null || url.queryParameter("delivery") != null
 
-    private fun withoutEmbeddedToken(response: Response, embedded: EmbeddedToken): Response {
+    /** Learns delivery tokens from a JSON document and removes the embedded API token. */
+    private fun inspect(response: Response, original: Request, embedded: EmbeddedToken?): Response {
         val body = response.body ?: return response
         if (response.request.method == "HEAD" || response.code == 204 || response.code == 206) return response
         val type = body.contentType()
         val isJson = type?.subtype?.contains("json", ignoreCase = true) == true ||
             response.request.url.encodedPath.endsWith(".json")
         if (!isJson) return response
+        val learn = response.isSuccessful && original.tag(RenewalRequest::class.java) == null
+        if (embedded == null && !learn) return response
         val bytes = body.bytes()
-        val clean = embedded.strip(bytes)
+        if (learn && containsMarker(bytes)) {
+            val issuer = original.url.takeIf { original.method == "GET" && it.queryParameter(DeliveryRenewal.PARAM) == null }
+                ?.let { (embedded?.strip(it.toString()) ?: it.toString()).toHttpUrlOrNull() }
+            renewal.observe(String(bytes, Charsets.ISO_8859_1), issuer, response.headers.getDate("Date")?.let { it.time / 1000 })
+        }
+        val clean = embedded?.strip(bytes)
         val builder = response.newBuilder().body((clean ?: bytes).toResponseBody(type))
         if (clean != null) builder.header("Content-Length", clean.size.toString())
         return builder.build()
@@ -117,7 +198,18 @@ internal class OriginScopedAuth(origin: String, apiKey: String?) {
             request.header(AUTHORIZATION) == null &&
             isTrusted(request.url)
 
+    private fun containsMarker(bytes: ByteArray): Boolean {
+        val last = bytes.size - MARKER.size
+        outer@ for (i in 0..last) {
+            if (bytes[i] != MARKER[0]) continue
+            for (j in 1 until MARKER.size) if (bytes[i + j] != MARKER[j]) continue@outer
+            return true
+        }
+        return false
+    }
+
     private companion object {
         const val AUTHORIZATION = "Authorization"
+        val MARKER = "delivery=h".toByteArray(Charsets.US_ASCII)
     }
 }

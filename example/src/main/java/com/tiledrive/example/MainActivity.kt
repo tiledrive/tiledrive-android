@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity() {
         val longitude = intent.getStringExtra("TILEDRIVE_LON")?.toDoubleOrNull() ?: 6.1319
         client = TileDriveClient(TileDriveConfig(url = url, apiKey = apiKey))
         tiledriveMap = TileDriveMap(client, mapView)
+        tiledriveMap.onMapError = { status.text = it.message }
 
         tiledriveMap.attach {
             tiledriveMap.moveCamera(latitude, longitude, 12.0)
@@ -65,6 +66,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnLayer).setOnClickListener {
             buildingsVisible = !buildingsVisible
             tiledriveMap.setLayerVisible("buildings", buildingsVisible)
+            tiledriveMap.setLayerVisible("scbm-buildings", buildingsVisible)
             status.text = if (buildingsVisible) "Buildings visible" else "Buildings hidden"
         }
         findViewById<Button>(R.id.btn3d).setOnClickListener {
@@ -73,20 +75,31 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnTerrain).setOnClickListener {
             status.text = "Loading shaded relief"
-            lifecycleScope.launch {
-                runCatching {
-                    intent.getStringExtra("TILEDRIVE_TERRAIN")
-                        ?: client.location.elevationDatasets().getJSONArray("datasets")
-                            .optJSONObject(0)?.getString("id")
-                        ?: error("No elevation dataset is available")
-                }.onSuccess { dataset ->
-                    tiledriveMap.enableTerrain(
-                        dataset,
-                        encoding = null,
-                        onLoaded = { status.text = "Shaded relief from $dataset (${it.value})" },
-                        onError = { status.text = it.message },
-                    )
-                }.onFailure { status.text = it.message }
+            val loadDataset: () -> Unit = {
+                lifecycleScope.launch {
+                    runCatching {
+                        intent.getStringExtra("TILEDRIVE_TERRAIN")
+                            ?: client.location.elevationDatasets().getJSONArray("datasets")
+                                .optJSONObject(0)?.getString("id")
+                            ?: error("No elevation dataset is available")
+                    }.onSuccess { dataset ->
+                        tiledriveMap.enableTerrain(
+                            dataset,
+                            encoding = null,
+                            onLoaded = { status.text = "Shaded relief from $dataset (${it.value})" },
+                            onError = { status.text = it.message },
+                        )
+                    }.onFailure { status.text = it.message }
+                }
+            }
+            if (intent.hasExtra("TILEDRIVE_TERRAIN")) {
+                loadDataset()
+            } else {
+                // Prefer terrain described by the map style.
+                tiledriveMap.enableStyleTerrain(
+                    onLoaded = { status.text = "Shaded relief from the map style (${it.value})" },
+                    onError = { loadDataset() },
+                )
             }
         }
         findViewById<Button>(R.id.btnGeocode).setOnClickListener {

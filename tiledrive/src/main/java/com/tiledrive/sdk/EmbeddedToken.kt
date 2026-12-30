@@ -6,7 +6,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Keeps the API token out of URLs that MapLibre and the application see.
  *
- * TileDrive Cloud copies the caller's token into the URLs of styles, TileJSON,
+ * Some TileDrive servers copy the caller's token into the URLs of styles, TileJSON,
  * and tileset listings as a `key` query parameter. MapLibre writes such URLs to
  * Logcat and to its disk cache. The parameter is removed from documents, and
  * authentication travels with the request instead.

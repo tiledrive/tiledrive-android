@@ -87,6 +87,22 @@ class MapHarness(client: TileDriveClient) {
         map.map!!.queryRenderedFeatures(RectF(0f, 0f, view.width.toFloat(), view.height.toFloat()), layer).size
     }
 
+    /** Moves the app to the background and pauses the map, as a host activity would. */
+    fun background() = onMain {
+        view.onPause()
+        view.onStop()
+        InstrumentationRegistry.getInstrumentation().callActivityOnPause(activity)
+        InstrumentationRegistry.getInstrumentation().callActivityOnStop(activity)
+    }
+
+    fun resume() = onMain {
+        InstrumentationRegistry.getInstrumentation().callActivityOnRestart(activity)
+        InstrumentationRegistry.getInstrumentation().callActivityOnStart(activity)
+        InstrumentationRegistry.getInstrumentation().callActivityOnResume(activity)
+        view.onStart()
+        view.onResume()
+    }
+
     fun close() = onMain {
         view.onPause()
         view.onStop()
@@ -101,7 +117,12 @@ class MapHarness(client: TileDriveClient) {
         private fun launch(): MapHostActivity {
             val intent = Intent(instrumentation.targetContext, MapHostActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            return instrumentation.startActivitySync(intent) as MapHostActivity
+            // The first launch after an emulator boots can exceed the 45-second limit.
+            return try {
+                instrumentation.startActivitySync(intent) as MapHostActivity
+            } catch (error: RuntimeException) {
+                instrumentation.startActivitySync(intent) as MapHostActivity
+            }
         }
 
         fun <T> onMain(block: () -> T): T {

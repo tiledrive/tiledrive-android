@@ -317,6 +317,185 @@ class LiveAcceptanceTest {
         assertTrue("misdecoded relief differs by $wrong", wrong > difference)
     }
 
+    private class Traffic {
+        val seen = java.util.concurrent.CopyOnWriteArrayList<Pair<okhttp3.HttpUrl, Int>>()
+        fun watch(client: TileDriveClient) = client.also { c -> c.observeTraffic { url, code -> seen.add(url to code) } }
+        fun signed(kind: String) = seen.filter { it.first.queryParameter("delivery")?.startsWith("$kind.") == true }
+        fun count(path: String) = seen.count { it.first.encodedPath == path }
+    }
+
+    private fun awaitResult(start: ((Any) -> Unit) -> Unit): Any {
+        val result = AtomicReference<Any>()
+        onMain { start { result.set(it) } }
+        waitFor("callback") { result.get() != null }
+        (result.get() as? Exception)?.let { throw it }
+        return result.get()
+    }
+
+    private fun rendered(h: MapHarness, part: String): Int {
+        val ids = onMain { h.map.map!!.style!!.layers.map { it.id }.filter { it.contains(part) } }
+        return ids.sumOf { h.renderedCount(it) }
+    }
+
+    private fun assertNoCredentialsInLog() {
+        val output = Runtime.getRuntime().exec(arrayOf("logcat", "-d")).inputStream.bufferedReader().readText()
+        assertFalse("logcat contains the token", output.contains(token))
+        assertFalse("logcat contains a delivery token", Regex("h[bmc]d1\\.[0-9]+\\.[0-9a-z]+\\.[0-9]+").containsMatchIn(output))
+    }
+
+    @Test
+    fun publishedMapRenewsAnonymouslyAndAuthenticated() {
+        val id = arg("mapId")
+        assumeTrue(id != null)
+        val saved = StyleInfo.camera(runBlocking { client.publishedMapStyle(id!!) })
+        for (key in listOf(null, token)) {
+            val label = if (key == null) "anonymous" else "authenticated"
+            val traffic = Traffic()
+            val c = traffic.watch(TileDriveClient(TileDriveConfig(url = url, apiKey = key)))
+            val h = MapHarness(c)
+            try {
+                val errors = java.util.concurrent.CopyOnWriteArrayList<TileDriveError>()
+                onMain {
+                    h.map.onMapError = { errors.add(it) }
+                    h.map.onTileError = { errors.add(it) }
+                }
+                val style = h.load { loadPublishedMap(id!!, it) }
+                val camera = onMain { h.map.map!!.cameraPosition }
+                if (saved != null) {
+                    assertEquals(saved.lat, camera.target!!.latitude, 0.001)
+                    assertEquals(saved.lon, camera.target!!.longitude, 0.001)
+                    assertEquals(saved.zoom, camera.zoom, 0.01)
+                }
+                waitFor("published map features") { rendered(h, "earth") + rendered(h, "water") + rendered(h, "building") > 0 }
+                h.awaitIdle()
+                h.snapshot("live-published-$label")
+                onMain { h.map.enable3dBuildings() }
+                val buildings = onMain { style.getLayerAs<org.maplibre.android.style.layers.FillExtrusionLayer>("tiledrive-3d-buildings")?.sourceId }
+                log("$label published map camera ${camera.target} z=${camera.zoom} buildings=$buildings")
+                assertNotNull("3D buildings source", buildings)
+
+                if ("renewal" !in skipped) {
+                    val broken = c.renewal!!.invalidateForTest()
+                    assertTrue("published map issued no delivery token", broken.isNotEmpty())
+                    Thread.sleep(1500)
+                    traffic.seen.clear()
+                    val lat = camera.target!!.latitude + 1.3
+                    val lon = camera.target!!.longitude + 4.5
+                    onMain { h.map.moveCamera(lat, lon, 12.0) }
+                    waitFor("renewed public tiles") {
+                        traffic.signed("hmd1").any { it.second == 200 && it.first.queryParameter("delivery") !in broken }
+                    }
+                    waitFor("features after renewal") { rendered(h, "earth") + rendered(h, "water") > 0 }
+                    h.awaitIdle()
+                    assertEquals(1, traffic.count("/maps/$id/style.json"))
+                    assertTrue(traffic.seen.none { it.second == 401 && it.first.queryParameter("delivery") !in broken })
+                    assertEquals(lat, onMain { h.map.map!!.cameraPosition.target!!.latitude }, 0.001)
+                    log("$label renewal ok, ${traffic.signed("hmd1").count { it.second == 200 }} signed responses")
+                }
+                assertTrue(errors.joinToString { it.message.orEmpty() }, errors.isEmpty())
+            } finally {
+                h.close()
+            }
+        }
+        assertNoCredentialsInLog()
+    }
+
+    @Test
+    fun basemapAndCommunityRenewAfterRejection() {
+        assumeFalse("renewal" in skipped)
+        val traffic = Traffic()
+        val c = traffic.watch(TileDriveClient(TileDriveConfig(url = url, apiKey = token)))
+        val id = arg("tilesetId")
+        val lat = arg("tilesetLat")?.toDouble() ?: mapLat
+        val lon = arg("tilesetLon")?.toDouble() ?: mapLon
+        val zoom = arg("tilesetZoom", "12")!!.toDouble()
+        val h = MapHarness(c)
+        try {
+            onMain { h.map.moveCamera(lat, lon, zoom) }
+            val style = h.load { loadBasemap(archive, "light", it) }
+            if (id != null) onMain {
+                h.map.addVectorTileset("overlay", id, arg("sourceLayer")!!, FillLayer("overlay", "overlay"))
+            }
+            waitFor("features") { rendered(h, "earth") > 0 && (id == null || h.renderedCount("overlay") > 0) }
+            Thread.sleep(1500)
+            val broken = c.renewal!!.invalidateForTest()
+            assertTrue(broken.isNotEmpty())
+            traffic.seen.clear()
+            onMain { h.map.moveCamera(lat - 0.1, lon + 0.13, zoom + 2) }
+            waitFor("renewed basemap tiles") { traffic.signed("hbd1").any { it.second == 200 } }
+            if (id != null) waitFor("renewed community tiles") { traffic.signed("hcd1").any { it.second in 200..299 } }
+            waitFor("features after renewal") { rendered(h, "earth") > 0 && (id == null || h.renderedCount("overlay") > 0) }
+            assertTrue(onMain { h.map.map!!.style === style })
+            log("renewal after 401: ${traffic.seen.count { it.second == 401 }} rejected, ${traffic.seen.count { it.second == 200 }} served")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun tilesetAndStyleTerrainRender() {
+        val id = arg("terrainTilesetId")?.toInt()
+        assumeTrue(id != null)
+        val lat = arg("terrainLat", "40.25")!!.toDouble()
+        val lon = arg("terrainLon", "-105.6")!!.toDouble()
+        val expected = TerrainEncoding.parse(runBlocking { client.tilesetTileJson(id!!) }.optString("encoding"))
+        withMap { h ->
+            onMain { h.map.moveCamera(lat, lon, 9.0) }
+            val style = h.load { loadBasemap(archive, "light", it) }
+            onMain { style.layers.filter { it.id != "background" }.forEach { h.map.setLayerVisible(it.id, false) } }
+            h.awaitIdle()
+            val plain = h.snapshot()
+            assertEquals(expected, awaitResult { done -> h.map.enableTerrain(id!!, 0.8f, null, { done(it) }, { done(it) }) })
+            Thread.sleep(3000)
+            h.awaitIdle()
+            val relief = h.snapshot("live-tileset-relief")
+            log("tileset relief spread ${lumaSpread(relief)}, change ${meanDifference(plain, relief)}")
+            assertTrue(lumaSpread(relief) > 15)
+
+            val described = h.load { loadTileset(id!!, it) }
+            onMain { described.layers.filter { it.id != "background" }.forEach { h.map.setLayerVisible(it.id, false) } }
+            assertEquals(expected, awaitResult { done -> h.map.enableStyleTerrain(0.8f, { done(it) }, { done(it) }) })
+            Thread.sleep(3000)
+            h.awaitIdle()
+            val fromStyle = h.snapshot("live-style-relief")
+            log("style relief spread ${lumaSpread(fromStyle)}")
+            assertTrue(lumaSpread(fromStyle) > 15)
+        }
+    }
+
+    @Test
+    fun rasterTilesetRenders() {
+        val id = arg("rasterTilesetId")
+        assumeTrue(id != null)
+        val source = runBlocking { TilesetResolver(client).raster(id!!) }
+        val box = source.bounds!!
+        val lat = arg("rasterLat")?.toDouble() ?: ((box[1] + box[3]) / 2.0)
+        val lon = arg("rasterLon")?.toDouble() ?: ((box[0] + box[2]) / 2.0)
+        val zoom = arg("rasterZoom")?.toDouble() ?: ((source.minZoom ?: 8f) + 2.0).coerceAtMost((source.maxZoom ?: 14f).toDouble())
+        log("raster tileset size=${source.tileSize} zoom=${source.minZoom}-${source.maxZoom} attribution=${source.attribution}")
+        val traffic = Traffic()
+        val h = MapHarness(traffic.watch(client))
+        try {
+            onMain { h.map.moveCamera(lat, lon, zoom) }
+            val style = h.load { loadBasemap(archive, "light", it) }
+            onMain { style.layers.filter { it.id != "background" }.forEach { h.map.setLayerVisible(it.id, false) } }
+            h.awaitIdle()
+            val plain = h.snapshot()
+            awaitResult { done -> h.map.addRasterTileset("raster", id!!, onLoaded = { done(it) }, onError = { done(it) }) }
+            Thread.sleep(3000)
+            h.awaitIdle()
+            val change = meanDifference(plain, h.snapshot("live-raster"))
+            val prefix = source.tiles[0].substringBefore("{z}").substringAfter("://").substringAfter('/')
+            val tiles = traffic.seen.filter { it.first.encodedPath.contains(prefix) }
+            log("raster change $change, tiles ${tiles.map { it.second }}")
+            assertTrue(tiles.any { it.second == 200 })
+            assertTrue(change > 1)
+            if (source.attribution != null) assertTrue(onMain { style.getSource("raster")!!.attribution }.isNotEmpty())
+        } finally {
+            h.close()
+        }
+    }
+
     @Test
     fun coordinateTransformationWorks() = runBlocking {
         assumeFalse("coordinates" in skipped)

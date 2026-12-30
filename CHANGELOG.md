@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.2
+
+### Fixed
+
+- Signed delivery URLs from TileDrive Cloud are renewed before they expire and after an HTTP 401, so maps keep loading in long-running and backgrounded apps. Renewal keeps the camera, overlays, authentication, and public map usage attribution.
+- API tokens and signed delivery tokens are removed from SDK logs, MapLibre logs, and error messages.
+- `loadPublishedMap()` applies the camera saved with the map. Pass `applySavedCamera = false` to keep the current camera.
+- `enable3dBuildings()` finds the building source in the current style, so it works on published maps.
+
+### Added
+
+- `enableTerrain(tilesetId)` for terrain tilesets and `enableStyleTerrain()` for terrain described by a style. Both honor the advertised encoding and tile size.
+- `addRasterTileset()` adds a raster overlay by tileset ID with its advertised URLs, tile size, zoom limits, bounds, and attribution.
+- `onMapError`, `onTileError`, and `TileLoadError` report map and tile loading failures.
+
+### Changed
+
+- A numeric dataset ID passed to `enableTerrain()` falls back to the terrain tileset with that ID when Basemap Server does not know it.
+- The SDK installs a MapLibre logger that removes credentials.
+
 ## 0.1.1
 
 ### Security

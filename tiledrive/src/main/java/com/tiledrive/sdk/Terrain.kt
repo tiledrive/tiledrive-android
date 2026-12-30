@@ -15,8 +15,8 @@ enum class TerrainEncoding(val value: String) {
     companion object {
         /** Returns the encoding named [value], or `null` when it is not recognized. */
         fun parse(value: String?): TerrainEncoding? = when (value?.trim()?.lowercase()) {
-            "terrarium" -> TERRARIUM
-            "mapbox", "terrain-rgb", "mapbox-rgb" -> MAPBOX
+            "terrarium", "mapzen", "mapzen-terrarium" -> TERRARIUM
+            "mapbox", "terrain-rgb", "mapbox-rgb", "mapbox-terrain-rgb", "terrainrgb" -> MAPBOX
             else -> null
         }
     }
@@ -30,20 +30,26 @@ internal data class TerrainSource(
     val maxZoom: Float?,
     val bounds: List<Float>?,
     val attribution: String?,
+    val tileSize: Int = TILE_SIZE,
+    val tiles: List<String> = listOf(tileUrl),
+    val tms: Boolean = false,
 ) {
     fun toTileSet(): TileSet {
-        val tileSet = TileSet("2.2.0", tileUrl)
+        val tileSet = TilesetSource.tileSet(tiles, minZoom, maxZoom, bounds, attribution, tms)
         tileSet.encoding = encoding.value
-        minZoom?.let { tileSet.minZoom = it }
-        maxZoom?.let { tileSet.maxZoom = it }
-        // In MapLibre 11.11 the four-argument and LatLngBounds overloads recurse
-        // forever. Spreading an array selects the working vararg overload.
-        bounds?.let { tileSet.setBounds(*it.toFloatArray()) }
-        attribution?.let { tileSet.attribution = it }
         return tileSet
     }
 
+    /** True when both describe the same tiles, ignoring a renewed delivery token. */
+    fun sameAs(other: TerrainSource?): Boolean = other != null && unsigned() == other.unsigned()
+
+    private fun unsigned(): TerrainSource =
+        copy(tileUrl = tileUrl.replace(DELIVERY, ""), tiles = tiles.map { it.replace(DELIVERY, "") })
+
+    override fun toString(): String = "TerrainSource(dataset=$dataset, encoding=$encoding, tileSize=$tileSize)"
+
     companion object {
+        private val DELIVERY = Regex("[?&]delivery=[^&]*")
         const val TILE_SIZE = 256
         const val DEFAULT_EXAGGERATION = 0.5f
 
@@ -82,6 +88,7 @@ internal data class TerrainSource(
                 maxZoom = zoom(tileJson, "maxzoom"),
                 bounds = bounds,
                 attribution = tileJson.optString("attribution").ifBlank { null },
+                tileSize = Json.tileSize(tileJson) ?: TILE_SIZE,
             )
         }
 

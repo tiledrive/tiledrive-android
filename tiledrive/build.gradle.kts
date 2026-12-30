@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.tiledrive"
-version = "0.1.1"
+version = "0.1.2"
 
 android {
     namespace = "com.tiledrive.sdk"

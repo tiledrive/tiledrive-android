@@ -9,7 +9,8 @@ package com.tiledrive.sdk
  *
  * [apiKey] is a REST API token (`sct_...`) with the scopes the application needs.
  * Restrict the token. Do not ship administrator or write tokens in a store build
- * unless the application is a trusted internal tool.
+ * unless the application is a trusted internal tool. Leave it unset to load
+ * public published maps anonymously.
  *
  * The token is sent only to the origin (scheme, host, and port) of [url]. It is
  * not sent to other hosts, including a [basemapUrl] on a different origin, and
