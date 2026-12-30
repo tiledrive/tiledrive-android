@@ -44,14 +44,82 @@ class TileDriveClient(
         auth?.observer = observer
     }
 
-    /** HTTP client for MapLibre. It reports failed requests and otherwise behaves like [http]. */
+    /** HTTP client for MapLibre. It reports failed requests and marks private responses. */
     internal val mapHttp: OkHttpClient by lazy {
         http.newBuilder().apply { interceptors().add(0, mapTraffic.interceptor) }.build()
     }
 
-    internal val mapTraffic = MapTraffic()
+    internal val mapTraffic = MapTraffic(::isPrivate)
+
+    /** Loads tiles on the TileDrive origin for MapLibre. A supplied client is left alone. */
+    internal val tileLoader: TileLoader? = auth?.let { scoped ->
+        TileLoader(
+            mapHttp,
+            scoped::isTrusted,
+            { failure ->
+                SdkLog.warn("TileDriveMap", failure.message("Tile"))
+                mapTraffic.publish(failure)
+            },
+            { MapNetwork.receiver() },
+        )
+    }
+
+    /**
+     * Largest tile, in decompressed bytes, that maps using this client accept
+     * from the TileDrive origin. The default, 0, sets no fixed limit.
+     *
+     * Without a limit, the SDK loads every tile completely. It keeps one copy of
+     * each tile in memory and decompresses large tiles one at a time. A tile
+     * over this limit, or one that does not fit in memory, is not drawn and is
+     * reported to [TileDriveMap.onTileError] and to Logcat. The SDK never
+     * removes features or attributes from a tile.
+     *
+     * @throws IllegalArgumentException if the value is negative.
+     */
+    var maxTileBytes: Long
+        get() = tileLoader?.limit ?: 0
+        set(value) {
+            require(value >= 0) { "maxTileBytes cannot be negative" }
+            tileLoader?.limit = value
+        }
 
     internal val hasApiKey: Boolean get() = !config.apiKey.isNullOrBlank()
+
+    /**
+     * Sets the access token of the private tileset [tilesetId]. TileDrive shows
+     * this token once, as `access_token`, when a private tileset is published or
+     * its token is rotated. It is separate from [TileDriveConfig.apiKey] and
+     * works without one.
+     *
+     * The token is sent in the `X-Spatial-Token` header, only to the tile,
+     * raster, and OGC routes of this tileset on the origin (scheme, host, and
+     * port) of [TileDriveConfig.url]. It is never sent to another host, through
+     * a cross-origin redirect, or with a signed delivery URL. The SDK holds the
+     * token in memory only. MapLibre may keep private tiles in its disk cache,
+     * and the SDK makes it check with the server before it reuses them.
+     *
+     * Call this before loading the tileset. Calling it again replaces the token
+     * for later requests.
+     *
+     * @throws IllegalArgumentException if [tilesetId] is not a number or [token]
+     *   is empty or contains characters that a header cannot carry.
+     * @throws IllegalStateException if this client uses a supplied `httpClient`.
+     */
+    fun setTilesetToken(tilesetId: Any, token: String) {
+        val scoped = checkNotNull(auth) { "Tileset tokens need the default HTTP client. Omit httpClient." }
+        scoped.tilesetTokens.set(tilesetId.toString(), token)
+    }
+
+    /** Stops sending the access token of [tilesetId]. Tiles already drawn stay until the style reloads. */
+    fun removeTilesetToken(tilesetId: Any) {
+        auth?.tilesetTokens?.remove(tilesetId.toString())
+    }
+
+    internal fun hasTilesetToken(tilesetId: Any): Boolean = auth?.tilesetTokens?.has(tilesetId.toString()) == true
+
+    internal fun isPrivate(url: okhttp3.HttpUrl): Boolean = auth?.isPrivate(url) == true
+
+    internal fun isTrusted(url: okhttp3.HttpUrl): Boolean = auth?.isTrusted(url) == true
 
     /** Reads a JSON document by absolute URL. */
     internal suspend fun document(url: String): JSONObject = requestJson("GET", url)
@@ -98,9 +166,31 @@ class TileDriveClient(
 
     suspend fun tileset(id: Int): JSONObject = getJson("/api/v1/tilesets/$id")
 
-    suspend fun tilesetTileJson(id: Int): JSONObject = getJson("/api/v1/tilesets/$id/tilejson")
+    /**
+     * TileJSON of a tileset. For a private tileset with an access token from
+     * [setTilesetToken], this also works without an API token.
+     */
+    suspend fun tilesetTileJson(id: Int): JSONObject =
+        tilesetDocument(id, "tilejson") { TilesetResolver(this).privateTileJson(id.toString()) }
 
-    suspend fun tilesetStyleJson(id: Int): JSONObject = getJson("/api/v1/tilesets/$id/style.json")
+    /**
+     * MapLibre style of a tileset. For a private tileset with an access token
+     * from [setTilesetToken], this also works without an API token.
+     */
+    suspend fun tilesetStyleJson(id: Int): JSONObject =
+        tilesetDocument(id, "style.json") { document(tilesetStyleUrl(id)) }
+
+    private suspend fun tilesetDocument(id: Int, name: String, fallback: suspend () -> JSONObject): JSONObject {
+        val path = "/api/v1/tilesets/$id/$name"
+        if (!hasTilesetToken(id)) return getJson(path)
+        if (!hasApiKey) return fallback()
+        return try {
+            getJson(path)
+        } catch (error: TileDriveError) {
+            if (error.status !in setOf(401, 403, 404)) throw error
+            fallback()
+        }
+    }
 
     suspend fun hostedStyle(archive: String, style: String): JSONObject =
         requestJson("GET", styleUrl(archive, style))

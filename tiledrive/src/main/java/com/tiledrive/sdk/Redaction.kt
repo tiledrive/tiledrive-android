@@ -16,6 +16,7 @@ internal object Redaction {
         RegexOption.IGNORE_CASE,
     )
     private val bearer = Regex("""(\bBearer\s+)[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+    private val spatial = Regex("""(\bX-Spatial-Token["']?\s*[:=]\s*["']?)[^\s"'<>,;]+""", RegexOption.IGNORE_CASE)
 
     /** Remembers a configured token, whatever its format. */
     fun register(secret: String?) {
@@ -34,6 +35,7 @@ internal object Redaction {
             out = parameter.replace(out) { it.groupValues[1] + MASK }
         }
         if (out.contains("bearer", ignoreCase = true)) out = bearer.replace(out) { it.groupValues[1] + MASK }
+        if (out.contains("spatial-token", ignoreCase = true)) out = spatial.replace(out) { it.groupValues[1] + MASK }
         return out
     }
 }

@@ -23,7 +23,6 @@ import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
-import org.maplibre.android.module.http.HttpRequestUtil
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillExtrusionLayer
 import org.maplibre.android.style.layers.FillLayer
@@ -69,7 +68,9 @@ class TileDriveMap(
     /**
      * Called on the main thread when a tile or a tile source description fails
      * to load. HTTP 404 is not reported, because MapLibre draws a missing tile
-     * as empty. MapLibre shares one network client between all maps, so an app
+     * as empty. The exception is the description of a private tileset, which
+     * answers 404 when its access token is wrong. A tile that does not fit in
+     * memory is reported here too. MapLibre shares one network client between all maps, so an app
      * that shows several maps at once may see failures from another map.
      */
     @Volatile var onTileError: ((TileLoadError) -> Unit)? = null
@@ -90,13 +91,13 @@ class TileDriveMap(
      * Installs this map's client as the network client for every MapLibre map
      * in the process, replacing any client installed earlier. Other maps then
      * use this client's credentials and renewal. Replacing it afterward with
-     * `HttpRequestUtil.setOkHttpClient` turns off authentication, renewal, and
-     * tile error reporting.
+     * `HttpRequestUtil.setOkHttpClient` turns off authentication, renewal, tile
+     * error reporting, and large tile handling.
      */
     fun attach(onReady: (MapLibreMap) -> Unit) {
         MapLibre.getInstance(mapView.context)
         SdkLog.install()
-        HttpRequestUtil.setOkHttpClient(client.mapHttp)
+        MapNetwork.install(client)
         watch()
         mapView.getMapAsync { mapLibreMap ->
             map = mapLibreMap
@@ -189,7 +190,9 @@ class TileDriveMap(
             }
             return
         }
-        if (onTileError == null || failure.status == 404) return
+        if (onTileError == null) return
+        // TileDrive answers 404 when a private tileset's access token is wrong.
+        if (failure.status == 404 && (failure.tile != null || !client.isPrivate(failure.request))) return
         val path = failure.request.encodedPath
         if (failure.tile == null && (path.contains("/fonts/") || path.contains("/glyphs/") || path.contains("/sprites/"))) return
         val tile = failure.tile
@@ -253,6 +256,10 @@ class TileDriveMap(
         open(client.publishedMapStyleUrl(mapId), applySavedCamera, onLoaded)
     }
 
+    /**
+     * Loads the style of a tileset. For a private tileset, call
+     * [TileDriveClient.setTilesetToken] first.
+     */
     fun loadTileset(tilesetId: Any, onLoaded: (Style) -> Unit = {}) {
         loadStyle(client.tilesetStyleUrl(tilesetId), onLoaded)
     }

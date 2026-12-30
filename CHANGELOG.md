@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0
+
+### Added
+
+- `TileDriveClient.setTilesetToken(tilesetId, token)` and `removeTilesetToken(tilesetId)` for private tilesets that require the `X-Spatial-Token` header. They work with styles, vector and raster overlays, and shaded relief, with or without an API token.
+- `TileDriveClient.maxTileBytes` sets an optional limit on the decompressed size of a tile.
+
+### Security
+
+- Each private tileset token is sent only to the delivery routes of its own tileset on the configured origin. It is dropped when a redirect leaves that origin, is never sent with a signed delivery URL, and is removed from logs and error messages.
+- An `X-Spatial-Token` header that the caller sets on a request through `client.http` is removed before the request leaves the configured origin.
+- MapLibre asks the server again before it reuses a cached private tile.
+
+### Fixed
+
+- Large vector tiles use less Java heap. The SDK keeps one copy of each tile and decompresses large tiles one at a time.
+- A tile that does not fit in memory is reported to `onTileError` and Logcat. Previously it could crash the app.
+- Gzip responses made of several members are decompressed completely.
+
 ## 0.1.2
 
 ### Fixed

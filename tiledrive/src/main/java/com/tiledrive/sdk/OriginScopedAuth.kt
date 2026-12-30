@@ -29,6 +29,9 @@ internal class OriginScopedAuth(origin: String, apiKey: String?, basemapOrigin: 
     val embedded: EmbeddedToken? =
         if (token != null && trusted != null) EmbeddedToken(token, trusted.encodedPath) else null
 
+    /** Access tokens of private tilesets. They follow the same origin rules as the API token. */
+    val tilesetTokens = TilesetTokens(trusted?.encodedPath.orEmpty())
+
     /** Client used for renewal. It runs requests on the calling thread, outside the dispatcher. */
     @Volatile var renewalClient: OkHttpClient? = null
 
@@ -52,10 +55,14 @@ internal class OriginScopedAuth(origin: String, apiKey: String?, basemapOrigin: 
         }
     }
 
-    private class Scope(val forceKey: Boolean) {
+    private class Scope(val forceKey: Boolean, val bearer: Boolean = true) {
         @Volatile var revoked = false
         @Volatile var keyed = false
+        @Volatile var usedTilesetToken = false
     }
+
+    /** True when [url] is a delivery route of a tileset that has an access token. */
+    fun isPrivate(url: HttpUrl): Boolean = isTrusted(url) && tilesetTokens.tokenFor(url) != null
 
     fun isTrusted(url: HttpUrl): Boolean =
         trusted != null &&
@@ -121,7 +128,9 @@ internal class OriginScopedAuth(origin: String, apiKey: String?, basemapOrigin: 
     private fun send(chain: Interceptor.Chain, original: Request): Response {
         val builder = original.newBuilder()
         if (embedded == null || !isEligible(original)) {
-            val response = chain.proceed(original)
+            val eligible = isEligible(original) && !tilesetTokens.isEmpty
+            val scope = if (eligible) Scope(forceKey = false, bearer = false) else null
+            val response = chain.proceed(if (scope == null) original else builder.tag(Scope::class.java, scope).build())
             return if (isTrusted(original.url) && isTrusted(response.request.url) && original.header(AUTHORIZATION) == null) {
                 inspect(response, original, null)
             } else {
@@ -136,9 +145,10 @@ internal class OriginScopedAuth(origin: String, apiKey: String?, basemapOrigin: 
 
         val tileset = embedded.tileset(original.url.encodedPath)
         val retryable = original.method == "GET" || original.method == "HEAD"
-        if (tileset != null && retryable && !scope.keyed && !scope.revoked &&
-            (response.code == 401 || response.code == 404) && !hasCredential(original.url)
-        ) {
+        // A private tileset answers 404 to a wrong access token, and the API token would not help.
+        // HTTP 401 comes from Community tilesets, which do accept the API token.
+        val refused = response.code == 401 || (response.code == 404 && !scope.usedTilesetToken)
+        if (tileset != null && retryable && !scope.keyed && !scope.revoked && refused && !hasCredential(original.url)) {
             // Community tilesets on TileDrive Cloud accept the token only in the query.
             response.close()
             scope = Scope(forceKey = true)
@@ -149,23 +159,39 @@ internal class OriginScopedAuth(origin: String, apiKey: String?, basemapOrigin: 
     }
 
     val networkInterceptor = Interceptor { chain ->
-        val request = chain.request()
+        var request = chain.request()
         val scope = request.tag(Scope::class.java)
         if (scope != null && !isTrusted(request.url)) scope.revoked = true
-        if (scope != null && !scope.revoked && header != null && token != null) {
+        val supplied = request.header(TilesetTokens.HEADER) != null
+        if (supplied && !isTrusted(request.url)) {
+            // OkHttp forwards custom headers across redirects.
+            request = request.newBuilder().removeHeader(TilesetTokens.HEADER).build()
+        }
+        val tilesetToken = if (scope != null && !scope.revoked && !supplied) tilesetTokens.tokenFor(request.url) else null
+        if (tilesetToken == null) {
+            authorize(chain, request, scope)
+        } else {
+            scope!!.usedTilesetToken = true
+            val signed = request.newBuilder().header(TilesetTokens.HEADER, tilesetToken).build()
+            val response = authorize(chain, signed, scope)
+            // The access token stays on the wire and is not exposed to callers.
+            response.newBuilder().request(response.request.newBuilder().removeHeader(TilesetTokens.HEADER).build()).build()
+        }
+    }
+
+    private fun authorize(chain: Interceptor.Chain, request: Request, scope: Scope?): Response {
+        if (scope != null && scope.bearer && !scope.revoked && header != null && token != null) {
             val builder = request.newBuilder().header(AUTHORIZATION, header)
             val tileset = embedded?.tileset(request.url.encodedPath)
             if (tileset != null && (scope.forceKey || embedded.needsKey(tileset)) && !hasCredential(request.url)) {
                 scope.keyed = true
                 builder.url(request.url.newBuilder().addQueryParameter("key", token).build())
                 // The keyed URL stays on the wire and is not exposed to callers.
-                chain.proceed(builder.build()).newBuilder().request(request).build()
-            } else {
-                chain.proceed(builder.build())
+                return chain.proceed(builder.build()).newBuilder().request(request).build()
             }
-        } else {
-            chain.proceed(request)
+            return chain.proceed(builder.build())
         }
+        return chain.proceed(request)
     }
 
     private fun hasCredential(url: HttpUrl): Boolean =
@@ -178,7 +204,9 @@ internal class OriginScopedAuth(origin: String, apiKey: String?, basemapOrigin: 
         val type = body.contentType()
         val isJson = type?.subtype?.contains("json", ignoreCase = true) == true ||
             response.request.url.encodedPath.endsWith(".json")
+        // TileLoader asks for compressed tiles and decompresses them itself.
         if (!isJson) return response
+        if (original.header("Accept-Encoding") != null && "gzip".equals(response.header("Content-Encoding"), true)) return response
         val learn = response.isSuccessful && original.tag(RenewalRequest::class.java) == null
         if (embedded == null && !learn) return response
         val bytes = body.bytes()

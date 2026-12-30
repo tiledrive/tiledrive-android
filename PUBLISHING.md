@@ -86,7 +86,7 @@ That command uploads a `USER_MANAGED` deployment. It does not release the artifa
 Then:
 
 1. Open [https://central.sonatype.com/publishing/deployments](https://central.sonatype.com/publishing/deployments).
-2. Wait until the `com.tiledrive:tiledrive-android:0.1.2` deployment is `VALIDATED`.
+2. Wait until the `com.tiledrive:tiledrive-android:0.2.0` deployment is `VALIDATED`.
 3. Inspect the AAR, sources, Javadoc, POM, checksums, and signatures.
 4. Click **Publish** only after that review.
 

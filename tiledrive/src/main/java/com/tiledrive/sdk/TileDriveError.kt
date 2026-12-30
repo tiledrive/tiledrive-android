@@ -23,7 +23,7 @@ class RateLimitError(message: String, status: Int? = null, detail: Any? = null) 
  *
  * [url] has API tokens and signed delivery tokens removed. [z], [x], and [y]
  * are null when the failed request was for a source description.
- * [status] is null for network failures.
+ * [status] is null for network failures and for tiles that do not fit in memory.
  */
 class TileLoadError(
     message: String,

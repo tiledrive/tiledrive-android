@@ -152,7 +152,21 @@ internal class TilesetResolver(private val client: TileDriveClient) {
         return "https://localhost/".toHttpUrl().newBuilder().addPathSegment(id).build().encodedPathSegments[0]
     }
 
+    /** TileJSON of a private tileset, read from its delivery routes. */
+    suspend fun privateTileJson(id: String): JSONObject = try {
+        client.document(client.tilesetTileJsonUrl(id))
+    } catch (error: TileDriveError) {
+        if (error.status != 404) throw error
+        // Cloud Optimized GeoTIFF tilesets serve TileJSON from the raster route only.
+        try {
+            client.document("$origin/raster/s/$id/WebMercatorQuad/tilejson.json")
+        } catch (missing: TileDriveError) {
+            throw if (missing.status in REFUSED) error else missing
+        }
+    }
+
     private suspend fun resolve(id: String, terrainOnly: Boolean): TilesetSource {
+        if (client.hasTilesetToken(id)) return fromTileJson(id, privateTileJson(id))
         var refusal: TileDriveError? = null
         if (client.hasApiKey) {
             val tileJson = try {

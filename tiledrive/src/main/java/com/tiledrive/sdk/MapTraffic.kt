@@ -29,7 +29,7 @@ internal data class TileCoordinates(val z: Int, val x: Int, val y: Int) {
 }
 
 /** Observes the requests MapLibre makes through one client. */
-internal class MapTraffic {
+internal class MapTraffic(private val isPrivate: (HttpUrl) -> Boolean = { false }) {
     private val listeners = CopyOnWriteArrayList<(MapFailure) -> Unit>()
 
     fun add(listener: (MapFailure) -> Unit) {
@@ -49,10 +49,16 @@ internal class MapTraffic {
             throw error
         }
         if (response.code >= 400 && !chain.call().isCanceled()) publish(MapFailure(request.url, response.code, null))
-        response
+        if (response.isSuccessful && isPrivate(request.url)) {
+            // MapLibre ignores no-store and keeps every response in its disk cache.
+            // must-revalidate makes it ask the server again before reusing a copy.
+            response.newBuilder().header("Cache-Control", "private, no-store, must-revalidate").removeHeader("Expires").build()
+        } else {
+            response
+        }
     }
 
-    private fun publish(failure: MapFailure) {
+    fun publish(failure: MapFailure) {
         for (listener in listeners) runCatching { listener(failure) }
     }
 }

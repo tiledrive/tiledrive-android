@@ -1,17 +1,17 @@
 # TileDrive Android SDK
 
-Official Android SDK for TileDrive Cloud and self-hosted TileDrive installations. Version 0.1.2.
+Official Android SDK for TileDrive Cloud and self-hosted TileDrive installations. Version 0.2.0.
 
 Map rendering uses [MapLibre Native for Android](https://github.com/maplibre/maplibre-native). This SDK does not include a proprietary renderer.
 
-The SDK is licensed under the MIT License. See [LICENSE](LICENSE). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+The SDK is licensed under the MIT License. See [LICENSE](LICENSE). Changes are listed in [CHANGELOG.md](CHANGELOG.md). See [MIGRATION.md](MIGRATION.md) when upgrading.
 
 ## Install
 
 The SDK has been published on [Maven Central](https://central.sonatype.com/artifact/com.tiledrive/tiledrive-android) since version 0.1.0 and requires Android API 24 or newer. Make sure your build includes the `google()` and `mavenCentral()` repositories, then add:
 
 ```kotlin
-implementation("com.tiledrive:tiledrive-android:0.1.2")
+implementation("com.tiledrive:tiledrive-android:0.2.0")
 ```
 
 Gradle also resolves MapLibre Native, OkHttp, and Kotlin coroutines.
@@ -37,7 +37,41 @@ When Basemap Server is on a separate HTTPS origin, set `basemapUrl`.
 
 The token needs `services:read` for Location APIs. Restrict tokens used in a mobile application. Prefer a backend proxy for privileged automation.
 
-The client sends the token only to the origin (scheme, host, and port) of `url`. Other hosts, including a `basemapUrl` on a different origin, do not receive it, and it is not forwarded through cross-origin redirects. If you supply your own `OkHttpClient`, that client is responsible for authentication and for renewing signed URLs.
+The client sends the token only to the origin (scheme, host, and port) of `url`. Other hosts, including a `basemapUrl` on a different origin, do not receive it, and it is not forwarded through cross-origin redirects. Private tileset tokens, signed URL renewal, and large tile handling need the default HTTP client. See [Custom HTTP clients](#custom-http-clients).
+
+### Private tilesets
+
+A private tileset has its own access token, which TileDrive returns once as `access_token` when the tileset is published or its token is rotated. An API token alone does not open a private tileset. Give the access token to the client before you load the tileset:
+
+```kotlin
+client.setTilesetToken(42, accessToken)
+map.loadTileset(42)
+
+client.removeTilesetToken(42) // Stops sending it.
+```
+
+- Private tileset tokens need the default HTTP client. Create the client with `TileDriveClient(config)` and omit `httpClient`.
+- The token works with `loadTileset`, `addVectorTileset`, `addRasterTileset`, `enableTerrain`, `enableStyleTerrain`, and requests made through `client.http`. `tilesetTileJson(id)` and `tilesetStyleJson(id)` also work without an API token.
+- The SDK sends it in the `X-Spatial-Token` header, only to the tile, raster, and OGC routes of that tileset on the origin of `url`. Other hosts and cross-origin redirects never receive it.
+- Signed delivery URLs, such as those in public maps, are sent without it and keep renewing as usual. You can add a private tileset on top of a public map.
+- The SDK keeps the token in memory and removes it from logs and error messages. Store it with the Android Keystore if your app needs it again.
+- Calling `setTilesetToken` again replaces the token. It throws `IllegalArgumentException` when the ID is not a number or the token is empty or invalid.
+- TileDrive answers HTTP 404 when the token is missing or wrong, so a rejected token appears as a `NotFoundError`. `onTileError` reports this for the description of a private tileset.
+
+### Cached private tiles
+
+- MapLibre Native keeps the tiles it loads, including private tiles, in its disk cache inside the app's private storage. The cache holds tile content. It does not hold the access token.
+- The SDK marks each response fetched with a private tileset token so that MapLibre asks the server again before it reuses the cached copy. Cached private tiles are therefore unavailable offline, and reopening them sends requests to the server.
+- `removeTilesetToken` stops sending the token. Tiles already drawn stay on screen until the style reloads, and cached copies stay on disk.
+- To delete cached copies, for example at sign-out, remove the token, load another style or close the map, and clear the cache. This also removes cached public tiles.
+
+```kotlin
+client.removeTilesetToken(42)
+OfflineManager.getInstance(context).clearAmbientCache(object : OfflineManager.FileSourceCallback {
+    override fun onSuccess() {}
+    override fun onError(message: String) {}
+})
+```
 
 ### Signed delivery URLs
 
@@ -55,13 +89,15 @@ The SDK removes API tokens and signed delivery tokens from its log output, from 
 
 ### Custom HTTP clients
 
-`TileDriveClient(config, httpClient)` sends requests through your `OkHttpClient` and adds no authentication or renewal to it. With a custom client:
+Use the default client, `TileDriveClient(config)`, for private tilesets, automatic renewal, and lower memory use with large tiles. `TileDriveClient(config, httpClient)` sends requests through your `OkHttpClient` and adds no authentication or renewal to it. With a custom client:
 
 - The SDK does not attach `apiKey` and does not remove an API token that a server embeds in URLs.
 - Signed delivery URLs are not renewed before expiry, after an HTTP 401, or when the app resumes. On TileDrive Cloud, new tiles stop loading once the URLs expire after 12 hours.
+- `setTilesetToken` throws `IllegalStateException`. The SDK does not mark private tiles for revalidation, so MapLibre may reuse cached copies.
+- Tiles load through MapLibre's default path, which uses more memory for large tiles. `maxTileBytes` has no effect.
 - Your client is responsible for keeping credentials on trusted origins and out of its own logs, including those of `HttpLoggingInterceptor`.
 
-Use the default client to get automatic renewal. `onMapError` and `onTileError` still report failed requests made through a custom client.
+`onMapError` and `onTileError` still report failed requests made through a custom client.
 
 ## Map
 
@@ -87,9 +123,9 @@ map.attach {
 
 MapLibre Native uses one network client for every map in the process. `attach` installs the client of that `TileDriveMap`, which replaces the client installed earlier by another map or by your app.
 
-- All maps then load through the client of the map attached last, with its API token and its renewed URLs. Share one `TileDriveClient` between maps shown at the same time.
+- All maps then load through the client of the map attached last, with its API token, its private tileset tokens, and its renewed URLs. Share one `TileDriveClient` between maps shown at the same time.
 - Maps that share a `TileDriveClient` each receive the same tile errors and renewal failures. When maps use different clients, only maps of the client attached last receive tile errors.
-- Calling `HttpRequestUtil.setOkHttpClient` after `attach` turns off authentication, renewal, and tile error reporting for maps.
+- Calling `HttpRequestUtil.setOkHttpClient` after `attach` turns off authentication, renewal, tile error reporting, and large tile handling for maps.
 - The first `attach` replaces the MapLibre logger for the whole process. A logger installed afterward with `Logger.setLoggerDefinition` receives unfiltered MapLibre messages.
 - Renewal on resume follows the `Activity` that created the `MapView`. If that context is not an `Activity`, expired URLs are renewed on the next request.
 
@@ -100,7 +136,7 @@ map.onMapError = { error -> }   // Style, renewal, overlay, and relief failures.
 map.onTileError = { error -> }  // error.status, error.url, error.z, error.x, error.y
 ```
 
-Both callbacks run on the main thread. `status` is the HTTP status, or `null` for a network failure. Tiles that return HTTP 404 are treated as empty and are not reported. Without `onMapError`, failures are written to Logcat.
+Both callbacks run on the main thread. `status` is the HTTP status, or `null` for a network failure or a tile that does not fit in memory. Tiles that return HTTP 404 are treated as empty and are not reported. Without `onMapError`, failures are written to Logcat.
 
 ### Tilesets
 
@@ -113,6 +149,27 @@ map.addRasterTileset("imagery", 80, onLoaded = { }, onError = { error -> })
 ```
 
 `addRasterTiles(sourceId, tileUrl)` adds 256-pixel tiles from a URL template.
+
+### Large tiles
+
+Some dense vector tiles are tens of megabytes once decompressed. The SDK loads tiles from the TileDrive origin with one copy of each tile on the Java heap, and it decompresses tiles of 2 MiB or more one at a time. Every feature and attribute is passed to MapLibre.
+
+A tile that does not fit in memory is skipped and reported to `onTileError` and Logcat. To set your own ceiling, give `maxTileBytes` a limit in decompressed bytes. The default, `0`, sets no limit.
+
+```kotlin
+client.maxTileBytes = 64L * 1024 * 1024
+```
+
+These limits remain:
+
+- Each tile still needs at least its full decompressed size on the Java heap while it loads. In testing, a 52 MB vector tile added about 62 MB to the heap.
+- MapLibre needs further memory outside the Java heap to draw a tile. In testing, the same 52 MB tile added about 90 MB of native memory at its peak and kept about 58 MB. Several large tiles on screen together add up and can exhaust memory on a low-memory device.
+- The SDK reports only memory failures that occur while it loads a tile. It cannot catch a failure inside MapLibre's native renderer.
+- MapLibre does not retry a tile that failed for lack of memory or exceeded `maxTileBytes`. That area stays empty until the tile is requested again, for example after the style reloads.
+- Loading large tiles one at a time can make a view with several of them take longer to fill.
+- This handling applies only to tiles from the origin of `url`, loaded through the default client. If your app installs its own `ModuleProvider` with `MapLibre.setModuleProvider`, the SDK leaves it in place and tiles load through MapLibre's default path.
+
+If your app shows very dense tilesets on low-memory devices, set `maxTileBytes` and handle `onTileError`.
 
 ### Shaded relief
 
@@ -186,6 +243,7 @@ adb shell am instrument -w \
 | `mapId` | Optional published map for the saved camera, 3D buildings, and renewal test. |
 | `terrainTilesetId`, `terrainLat`, `terrainLon` | Optional terrain tileset and area for the relief test. |
 | `rasterTilesetId`, `rasterLat`, `rasterLon`, `rasterZoom` | Optional raster tileset and area for the overlay test. |
+| `largeTiles` | Optional directory in the test app's files directory with gzip-compressed tiles named `{tileset}_{z}_{x}_{y}_{layer}.gz`. Measures memory use and rendering. Add `-e legacy true` to measure MapLibre's default path only, or `-e legacy false` to measure the SDK's path only. Add `-e largeTilesLive true` with `tiledriveUrl` and `tiledriveTokenFile` to also load those tiles from the server. |
 | `skip` | Comma-separated checks to skip, such as `rest`, `coordinates`, `labels`, `renewal`, or a single call like `geolocate`. |
 
 Use a device or an emulator with hardware graphics. With the emulator's SwiftShader OpenGL ES renderer, MapLibre Native can omit labels and draw seams in Mapbox-encoded relief.
