@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.1.1
+
+### Security
+
+- The API token is sent only to the origin (scheme, host, and port) of `TileDriveConfig.url`. Version 0.1.0 sent it to every host the map contacted. If a 0.1.0 app loaded styles that reference third-party hosts, revoke and replace its token.
+- The token is dropped when a redirect leaves that origin and is not restored later in the same redirect chain.
+- `TileDriveConfig.toString()` no longer includes the token.
+- TileDrive Cloud copies the API token into the URLs inside styles, TileJSON, and tileset listings. The SDK removes it from those URLs, so it does not reach MapLibre logs, the map cache, or API responses. These URLs work when requested through the SDK.
+- Error messages from the client no longer include the token.
+
+### Fixed
+
+- Community tilesets on TileDrive Cloud load with an API token.
+- `enableTerrain()` reads the dataset's terrain encoding and supports Terrarium and Mapbox. Terrarium is preferred and is used when a dataset advertises no encoding. `enableTerrain()` also applies the dataset's zoom range, bounds, and attribution.
+- `addVectorTileset()` applies its `sourceLayer` argument to the layer.
+- `kotlinx-coroutines-android` is published as a compile dependency, so consumers can call suspend functions without declaring it.
+- A custom `OkHttpClient` no longer receives the internal `X-TileDrive-Skip-Auth` header.
+
+### Changed
+
+- Requests to a `basemapUrl` on a different origin from `url` no longer carry the token.
+- `enableTerrain()` draws shaded relief only. It loads asynchronously, no longer tilts the camera, and replaces relief from a different dataset. `exaggeration` defaults to `0.5` and is clamped to the range 0 to 1.
+- Added an `enableTerrain()` overload with `encoding`, `onLoaded`, and `onError`, and added `disableTerrain()`.
+- `addVectorTileset()` throws `IllegalArgumentException` for a layer type that has no source layer.
+
 ## 0.1.0
 
-Initial official Android SDK for TileDrive Cloud and self-hosted installations. Map rendering uses MapLibre Native. Location APIs cover geocoding, reverse geocoding, routing, isochrones, distance matrix, route optimization, elevation, IP geolocation, coordinate transformation, and static maps. Tile, style, and glyph requests drop cache validators so MapLibre Native receives full tile bodies from TileDrive. The SDK is MIT licensed. Maven Central publication is pending.
+Published to Maven Central on 30 December 2026 as `com.tiledrive:tiledrive-android:0.1.0`.
+
+Initial official Android SDK for TileDrive Cloud and self-hosted installations. Map rendering uses MapLibre Native. Location APIs cover geocoding, reverse geocoding, routing, isochrones, distance matrix, route optimization, elevation, IP geolocation, coordinate transformation, and static maps. Tile, style, and glyph requests drop cache validators so MapLibre Native receives full tile bodies from TileDrive. The SDK is MIT licensed.

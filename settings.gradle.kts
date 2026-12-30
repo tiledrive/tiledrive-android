@@ -30,6 +30,6 @@ nmcpSettings {
         username.set(centralPortalSecret("mavenCentralUsername"))
         password.set(centralPortalSecret("mavenCentralPassword"))
         publishingType.set("USER_MANAGED")
-        publicationName.set("com.tiledrive:tiledrive-android:0.1.0")
+        publicationName.set("com.tiledrive:tiledrive-android:0.1.1")
     }
 }

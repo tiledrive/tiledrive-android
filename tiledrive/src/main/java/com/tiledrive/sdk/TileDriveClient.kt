@@ -11,30 +11,28 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+/**
+ * Client for the TileDrive REST and Location APIs.
+ *
+ * The default HTTP client sends [TileDriveConfig.apiKey] only to the origin
+ * (scheme, host, and port) of [TileDriveConfig.url]. A supplied [httpClient]
+ * is used unchanged and is responsible for its own authentication.
+ */
 class TileDriveClient(
     val config: TileDriveConfig,
     httpClient: OkHttpClient? = null,
 ) {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
-    val http: OkHttpClient = httpClient ?: OkHttpClient.Builder()
-        .callTimeout(config.timeoutMs, TimeUnit.MILLISECONDS)
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(config.timeoutMs, TimeUnit.MILLISECONDS)
-        .addInterceptor { chain ->
-            val original = chain.request()
-            val builder = original.newBuilder()
-            val skipAuth = original.header(SKIP_AUTH_HEADER) != null
-            builder.removeHeader(SKIP_AUTH_HEADER)
-            // MapLibre Native sends validators. TileDrive replies 304 with an empty
-            // body, and this client has no HTTP cache, so tiles would not draw.
-            builder.removeHeader("If-None-Match")
-            builder.removeHeader("If-Modified-Since")
-            if (!skipAuth && !config.apiKey.isNullOrBlank() && original.header("Authorization") == null) {
-                builder.header("Authorization", "Bearer ${config.apiKey}")
-            }
-            chain.proceed(builder.build())
-        }
-        .build()
+    private val auth: OriginScopedAuth? =
+        if (httpClient == null) OriginScopedAuth(config.origin, config.apiKey) else null
+
+    val http: OkHttpClient = httpClient ?: defaultHttpClient(config, auth!!)
+
+    /** Removes the API token from a URL before it is given to MapLibre. */
+    internal fun withoutToken(url: String): String = auth?.withoutToken(url) ?: url
+
+    private fun failure(status: Int, text: String): TileDriveError =
+        errorFor(status, auth?.embedded?.redact(text) ?: text)
 
     val location = LocationApi(this)
 
@@ -120,7 +118,7 @@ class TileDriveClient(
         response.use {
             val bytes = it.body?.bytes() ?: ByteArray(0)
             if (!it.isSuccessful) {
-                throw errorFor(it.code, bytes.decodeToString())
+                throw failure(it.code, bytes.decodeToString())
             }
             bytes
         }
@@ -136,7 +134,7 @@ class TileDriveClient(
         val response = execute(method, url, query, body, auth)
         response.use {
             val text = it.body?.string().orEmpty()
-            if (!it.isSuccessful) throw errorFor(it.code, text)
+            if (!it.isSuccessful) throw failure(it.code, text)
             text
         }
     }
@@ -156,7 +154,7 @@ class TileDriveClient(
         val builder = Request.Builder().url(httpUrl).header("Accept", "application/json")
         if (!auth) {
             // Public published-map reads must not send the management token.
-            builder.header(SKIP_AUTH_HEADER, "1")
+            builder.tag(SkipAuth::class.java, SkipAuth)
         }
         val requestBody = body?.toString()?.toRequestBody(jsonType)
         when (method) {
@@ -168,7 +166,15 @@ class TileDriveClient(
     }
 
     companion object {
-        internal const val SKIP_AUTH_HEADER = "X-TileDrive-Skip-Auth"
+        private fun defaultHttpClient(config: TileDriveConfig, auth: OriginScopedAuth): OkHttpClient {
+            return OkHttpClient.Builder()
+                .callTimeout(config.timeoutMs, TimeUnit.MILLISECONDS)
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(config.timeoutMs, TimeUnit.MILLISECONDS)
+                .addInterceptor(auth.applicationInterceptor)
+                .addNetworkInterceptor(auth.networkInterceptor)
+                .build()
+        }
 
         fun errorFor(status: Int, text: String): TileDriveError {
             val parsed = runCatching { JSONObject(text) }.getOrNull()

@@ -18,7 +18,7 @@
             <Button android:id="@+id/btnPublished" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Published map" />
             <Button android:id="@+id/btnLayer" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Toggle layer" />
             <Button android:id="@+id/btn3d" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="3D buildings" />
-            <Button android:id="@+id/btnTerrain" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Terrain" />
+            <Button android:id="@+id/btnTerrain" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Shaded relief" />
             <Button android:id="@+id/btnGeocode" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Geocode" />
             <Button android:id="@+id/btnRoute" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Route" />
             <Button android:id="@+id/btnServices" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Location APIs" />

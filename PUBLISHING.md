@@ -63,7 +63,15 @@ gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys 8AF51676F3B47BC6574D1F82
 .\gradlew.bat :tiledrive:testReleaseUnitTest :tiledrive:assembleRelease :tiledrive:publishReleasePublicationToMavenLocal
 ```
 
-This builds the AAR, sources JAR, and Javadoc JAR and installs them in the local Maven repository. It does not upload to Central Portal.
+This builds the AAR, sources JAR, and Javadoc JAR and installs them in the local Maven repository. The `verifyPublishedDependencies` task runs first and fails the build if a required dependency is missing from the published POM or Gradle metadata. It does not upload to Central Portal.
+
+## Stage signed artifacts locally
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\stage-signed-release.ps1
+```
+
+The script asks for the signing key passphrase, runs the unit tests, and writes the signed artifacts to `tiledrive\build\staging`. It uploads nothing. Central Portal receives a fresh build from the upload command below.
 
 ## Upload for manual validation
 
@@ -78,7 +86,7 @@ That command uploads a `USER_MANAGED` deployment. It does not release the artifa
 Then:
 
 1. Open [https://central.sonatype.com/publishing/deployments](https://central.sonatype.com/publishing/deployments).
-2. Wait until the `com.tiledrive:tiledrive-android:0.1.0` deployment is `VALIDATED`.
+2. Wait until the `com.tiledrive:tiledrive-android:0.1.1` deployment is `VALIDATED`.
 3. Inspect the AAR, sources, Javadoc, POM, checksums, and signatures.
 4. Click **Publish** only after that review.
 

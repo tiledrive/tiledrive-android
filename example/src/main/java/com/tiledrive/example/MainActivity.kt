@@ -72,8 +72,22 @@ class MainActivity : AppCompatActivity() {
             status.text = "3D buildings requested"
         }
         findViewById<Button>(R.id.btnTerrain).setOnClickListener {
-            tiledriveMap.enableTerrain("copernicus-glo30")
-            status.text = "Terrain requested"
+            status.text = "Loading shaded relief"
+            lifecycleScope.launch {
+                runCatching {
+                    intent.getStringExtra("TILEDRIVE_TERRAIN")
+                        ?: client.location.elevationDatasets().getJSONArray("datasets")
+                            .optJSONObject(0)?.getString("id")
+                        ?: error("No elevation dataset is available")
+                }.onSuccess { dataset ->
+                    tiledriveMap.enableTerrain(
+                        dataset,
+                        encoding = null,
+                        onLoaded = { status.text = "Shaded relief from $dataset (${it.value})" },
+                        onError = { status.text = it.message },
+                    )
+                }.onFailure { status.text = it.message }
+            }
         }
         findViewById<Button>(R.id.btnGeocode).setOnClickListener {
             lifecycleScope.launch {

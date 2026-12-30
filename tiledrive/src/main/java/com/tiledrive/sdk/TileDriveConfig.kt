@@ -10,6 +10,10 @@ package com.tiledrive.sdk
  * [apiKey] is a REST API token (`sct_...`) with the scopes the application needs.
  * Restrict the token. Do not ship administrator or write tokens in a store build
  * unless the application is a trusted internal tool.
+ *
+ * The token is sent only to the origin (scheme, host, and port) of [url]. It is
+ * not sent to other hosts, including a [basemapUrl] on a different origin, and
+ * it is not forwarded through cross-origin redirects.
  */
 data class TileDriveConfig(
     val url: String,
@@ -19,4 +23,10 @@ data class TileDriveConfig(
 ) {
     val origin: String = url.trimEnd('/')
     val basemapOrigin: String = (basemapUrl ?: "$origin/basemap-svc").trimEnd('/')
+
+    /** Keeps the API token out of logs. */
+    override fun toString(): String {
+        val key = if (apiKey.isNullOrBlank()) apiKey else "<redacted>"
+        return "TileDriveConfig(url=$url, apiKey=$key, basemapUrl=$basemapUrl, timeoutMs=$timeoutMs)"
+    }
 }
