@@ -40,6 +40,16 @@ dependencies {
     testImplementation("org.json:json:20240303")
 }
 
+fun secret(propertyName: String, envName: String): String? =
+    (findProperty(propertyName) as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(envName)?.takeIf { it.isNotBlank() }
+
+val signingKey = secret("signingKey", "SIGNING_KEY")
+    ?: secret("signingInMemoryKey", "ORG_GRADLE_PROJECT_signingInMemoryKey")
+val signingPassword = secret("signingPassword", "SIGNING_PASSWORD")
+    ?: secret("signingInMemoryKeyPassword", "ORG_GRADLE_PROJECT_signingInMemoryKeyPassword")
+    ?: ""
+
 publishing {
     publications {
         register<MavenPublication>("release") {
@@ -73,23 +83,24 @@ publishing {
             }
         }
     }
-    repositories {
-        maven {
-            name = "central"
-            url = uri("https://ossrh-staging-api.central.sonatype.com/service/local/staging/deploy/maven2/")
-            credentials {
-                username = findProperty("mavenCentralUsername") as String? ?: System.getenv("MAVEN_CENTRAL_USERNAME")
-                password = findProperty("mavenCentralPassword") as String? ?: System.getenv("MAVEN_CENTRAL_PASSWORD")
-            }
-        }
-    }
 }
 
 signing {
-    val signingKey = findProperty("signingKey") as String? ?: System.getenv("SIGNING_KEY")
-    val signingPassword = findProperty("signingPassword") as String? ?: System.getenv("SIGNING_PASSWORD")
     if (!signingKey.isNullOrBlank()) {
         useInMemoryPgpKeys(signingKey, signingPassword)
         sign(publishing.publications["release"])
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val publishingToCentral = allTasks.any { task ->
+        task.name.contains("CentralPortal", ignoreCase = true)
+    }
+    if (publishingToCentral && signingKey.isNullOrBlank()) {
+        throw GradleException(
+            "GPG signing credentials are required to publish to Maven Central. " +
+                "Set signingKey and signingPassword in the user Gradle properties file " +
+                "or in the SIGNING_KEY and SIGNING_PASSWORD environment variables.",
+        )
     }
 }
